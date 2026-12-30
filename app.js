@@ -72,7 +72,7 @@ function tableView() {
     <button class="tick" data-do="till" data-id="${x.id}" aria-pressed="${!!x.done}">Till <i>${x.done ? '✓' : ''}</i></button></div>`).join('')
     : '<p>Nothing ordered yet. Tap items below to add them. Tap an item in the order to give it a note.</p>'}</div>
   <div class="chips" data-keep="chips">${S.menu.map(m => `<button data-do="cat" data-id="${m.id}" aria-pressed="${m === c}">${esc(m.name)}</button>`).join('')}</div>
-  ${c && c.mods ? `<div class="mods">${c.mods.map(m => `<button data-do="mod" data-id="${m}" aria-pressed="${V.mod === m}">${V.mod === m ? m + ': now tap the drink' : 'Press first for ' + m.toLowerCase()}</button>`).join('')}</div>` : ''}
+  ${c && c.mods ? `<div class="mods">${c.mods.map(m => `<button data-do="mod" data-id="${esc(m)}" aria-pressed="${V.mod === m}">${esc(V.mod === m ? m + ': now tap the drink' : 'Press first for ' + m.toLowerCase())}</button>`).join('')}</div>` : ''}
   <div class="items" data-keep="items${c ? c.id : ''}">${c && c.items.length ? c.items.map(i => `<button data-do="add" data-id="${i.id}" class="k-${i.c || ''}">${esc(i.name)}</button>`).join('')
     : '<p>No items here yet. Add some in Edit menu.</p>'}</div>
   <form class="custom" data-form="custom"><input id="custom" data-keep="custom${n}" placeholder="Type a custom item" aria-label="Type a custom item" autocomplete="off" autocapitalize="sentences"><button class="btn main">Add</button></form></div>`;
