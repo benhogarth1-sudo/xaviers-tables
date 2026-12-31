@@ -156,7 +156,7 @@ const FIELDS = { name: 'string', note: 'string', by: 'string', done: 'boolean', 
 const NOTE = ['covers', 'name', 'allergy'], EMPTY = { string: '', boolean: false, number: 0 };
 const KEY = /^[\w-]{1,40}$/, copy = x => JSON.parse(JSON.stringify(x)), sum = q => Object.keys(q || {}).reduce((t, k) => t + q[k], 0);
 const shown = q => Math.max(1, sum(q)); // two people pressing minus together must not lose the item
-let raw = null, stream = null, live = false, busy = false, beat = 0, retry = 0, retryTimer, sendTimer;
+let raw = null, stream = null, live = false, busy = false, beat = 0, retry = 0, retryTimer, sendTimer, heard = [];
 
 /* Gives new lines an owner and turns quantity changes into this phone's own share of the total. */
 function normalise() {
@@ -241,6 +241,7 @@ function connect() {
   const on = (type, fn) => es.addEventListener(type, e => { if (es !== stream) return; beat = Date.now(); fn(e); });
   const change = many => e => {
     let m; try { m = JSON.parse(e.data); } catch (x) { return; }
+    heard.push(...(many ? Object.keys(m.data || {}).map(k => m.path + '/' + k) : [m.path]).map(p => p.split('/').filter(Boolean).join('/') + '/'));
     if (many) Object.keys(m.data || {}).forEach(k => put(raw = raw || {}, m.path + '/' + k, m.data[k]));
     else if (m.path === '/') raw = m.data || {}; else put(raw = raw || {}, m.path, m.data);
     if (!live) { live = true; retry = 0; }
@@ -262,8 +263,9 @@ async function flush() {
   if (!S.share || !live || busy) return refreshStatus();
   const me = S.share, ops = pending(), paths = Object.keys(ops); if (!paths.length) return refreshStatus();
   const send = o => ask(roomUrl('', 'print=silent&'), { method: 'PATCH', body: JSON.stringify(o), keepalive: true });
-  const took = o => Object.keys(o).forEach(p => put(raw, p, copy(o[p])));
-  busy = true; refreshStatus();
+  /* Anything heard about the same detail while sending is at least as new as what was sent, so it stands. */
+  const took = o => Object.keys(o).forEach(p => { if (!heard.some(h => h === '/' || h.startsWith(p + '/') || (p + '/').startsWith(h))) put(raw, p, copy(o[p])); });
+  heard = []; busy = true; refreshStatus();
   try {
     const r = await send(ops), skip = []; if (S.share !== me) return;
     if (r.ok) took(ops);
