@@ -138,6 +138,28 @@ textarea{font:inherit;color:inherit;width:100%;min-height:150px;padding:12px;bor
 .line small.by{color:var(--mute);text-decoration:none;font-size:13px}
 @media(max-width:579px){.finding .order,.finding .chips,.finding .custom{display:none}.finding .mods{padding-top:8px}}
 .items .hit div button{overflow-wrap:normal;white-space:nowrap}.hit.many>span,.hit.many>div{flex:1 0 100%}.items .many div button{flex:1;min-width:0;padding:0 4px;font-size:15px}.items .many div button:first-child{margin-left:0}
+/* bookings */
+select,#sheet textarea{width:100%;min-width:0;height:48px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:17px;margin-top:4px}
+#sheet #bx{height:110px;padding:10px;user-select:text;-webkit-user-select:text}
+.bkbar{flex:none;display:flex;align-items:center;padding:0 8px 0 16px}.bkbar .btn{padding:0 12px;margin-right:6px}.bkbar .btn[aria-pressed=true]{background:var(--main);color:var(--on);font-weight:700}.bkbar .icon{flex:none;width:40px}
+.bkwhen{flex:1;min-width:0;font-weight:700;text-align:center;white-space:nowrap}.bkwhen small{display:block;font-weight:400;font-size:12px;color:var(--mute)}
+.bksum{flex:none;margin:0;padding:8px 16px;color:var(--mute)}
+.bkgrid{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}.bkgrid>div{position:relative}
+.bkhead,.bkrow{display:flex}.bkhead{position:sticky;top:0;z-index:2;height:40px;background:var(--bg);border-bottom:1px solid var(--line)}.bkrow{height:38px}
+.bkhead b{flex:none;width:88px;text-align:center;font-size:17px;line-height:20px;border-left:1px solid var(--line)}.bkhead small{display:block;font-weight:400;font-size:12px;line-height:16px;color:var(--mute)}
+.bkhead i,.bkrow i{flex:none;position:sticky;left:0;z-index:1;width:56px;background:var(--bg);font-style:normal;font-size:14px;color:var(--mute);text-align:right;padding:2px 8px 0 0}
+.bkrow button,.bkrow span{flex:none;width:88px;min-height:0;height:38px;border-left:1px solid var(--line);border-bottom:1px solid var(--line)}
+.bk{position:absolute;min-height:0;overflow:hidden;text-align:left;vertical-align:top;padding:4px 7px;border-radius:6px;font-size:13px;line-height:1.25;overflow-wrap:anywhere;display:flex;align-items:flex-start}
+.due{background:#74323a;color:#fff}.drinks{background:#f0d264;color:#241d02}.here{background:#2f6fb0;color:#fff}
+.bkweek section{margin-bottom:14px}.bkdate{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;border-bottom:1px solid var(--line)}.bkdate span{color:var(--mute);font-size:14px;margin-left:10px;text-align:right}
+.bkline{width:100%;display:flex;text-align:left;padding:8px 10px;margin-top:6px;border-radius:8px;overflow-wrap:anywhere}.bkline b{flex:none;width:54px}.bkline span{flex:1;min-width:0}.bkline small{display:block;opacity:.85}
+.bktext{font-size:18px;user-select:text;-webkit-user-select:text}#sheet .row .fld{min-width:0}
+@media(min-width:580px){.bkweek{column-count:2;column-gap:20px}.bkweek section{break-inside:avoid}}
+.calhead{display:flex;align-items:center;justify-content:space-between}.calhead .icon{width:48px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr)}.cal i{font-style:normal;font-size:13px;color:var(--mute);text-align:center;padding-bottom:4px}
+.cal button{height:50px;border-radius:8px;font-size:17px;line-height:20px;text-align:center}.cal small{display:block;height:16px;font-size:13px;line-height:16px;color:var(--main);font-weight:700}
+.cal .now{box-shadow:inset 0 0 0 1px var(--mute)}.cal button[aria-pressed=true]{background:var(--main);color:var(--on);font-weight:700}.cal button[aria-pressed=true] small{color:var(--on)}
+.calnote{font-size:14px;color:var(--mute);text-align:center}
 /* iPhone home screen app: keep clear of the notch and the home bar */
 html{height:100%;overflow:hidden}
 body{position:fixed;top:0;left:0;right:0;height:var(--h,100%);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overscroll-behavior:none}
@@ -148,3 +170,5 @@ button{-webkit-touch-callout:none}
 .install{margin:0;padding:10px 16px;text-align:center;font-size:14px;background:var(--card);border-top:1px solid var(--line)}
 @media(max-width:579px){.kb .chips{display:flex}.kb .chips button{flex:none;margin-right:6px;padding:0 12px}.kb .tv:not(.finding) .mods,.kb .tools,.kb .banner{display:none}}
 .kb{padding-bottom:0}.kb #sheet form{padding-bottom:16px}
+input[type=date]{-webkit-appearance:none;appearance:none;line-height:46px}
+.kb #nav{display:none}

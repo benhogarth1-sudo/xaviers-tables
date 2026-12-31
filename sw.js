@@ -1,4 +1,4 @@
-const CACHE = 'tables-9d335c681bff';
+const CACHE = 'tables-a7ff3c055c10';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'menu.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE)
   .then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

@@ -20,13 +20,39 @@ const isPint = (c, it) => !!c.pints && (it.c === 'g' || !it.c) && !it.ask && !/b
 /* 1.7 replaced the "press first for half" button on the beers: bring saved menus up to date. */
 function fixMenu(menu) { menu.forEach(c => { if (c.mods && c.mods.includes('Half') && !/soft/i.test(c.name)) { delete c.mods; c.pints = true; } }); }
 function save() { if (S.share) normalise(); if (!store.save(JSON.stringify(S))) toast('Could not save. Check phone storage.'); driveSoon(); shareSoon(); }
+const pad = n => String(n).padStart(2, '0');
+const key = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const monday = d => plus(d, -((d.getDay() + 6) % 7));
+const short = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+/* The working day runs 6am to 6am, so 1am on Monday still belongs to Sunday's shift. */
+const biz = () => new Date(Date.now() - 6 * 36e5);
 
 const lines = n => S.tables[n] || [];
 const curCat = () => S.menu.find(c => c.id === V.cat) || S.menu[0];
 
-/* Staff version: tables only. Built by build-staff.py from the main app. */
+/* Staff version: tables and bookings. Built by build-staff.py from the main app. */
 const OWNER = false;
-const store = { save: s => { try { localStorage.setItem('tables', s); return true; } catch (e) { return false; } } };
+const store = { save: s => { try { localStorage.setItem('tables', s); return true; } catch (e) { return false; } },
+  post(id, url, body) {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 60000), done = (ok, text) => { clearTimeout(t); netDone(id, ok, text); };
+    fetch(url, { method: 'POST', body, credentials: 'omit', signal: c.signal }).then(r => r.text()).then(x => done(true, x), () => done(false, ''));
+  } };
+/* Bookings open with the staff code, at the address left with the shared orders by the owner's phone. */
+const bkLink = () => S.link && S.share && !S.share.bad && { url: S.link, auth: { staff: S.share.code } };
+const bkNone = 'Bookings are not switched on for this phone.';
+function netDone(id, reached, text) { const fn = bkAsk[id]; delete bkAsk[id]; if (fn) fn(reached, text); }
+function readReply(reached, text) {
+  if (!reached) return { error: 'No connection to Google.', offline: true };
+  let r; try { r = JSON.parse(text); } catch (e) { return { error: 'Google is not answering properly. Try again in a minute.' }; }
+  if (r && r.ok) return r;
+  if (r && r.error === 'code') { S.bk = null; store.save(JSON.stringify(S)); return { error: 'Bookings are not switched on for this staff code.' }; }
+  return { error: 'Google said: ' + (r && r.error || 'unknown error') };
+}
+function roomNews() {
+  const u = raw && raw.n && raw.n.link && raw.n.link.name;
+  if (u && u !== S.link && /^https:\/\/script\.google\.com\/[^\s"'<>]+\/exec$/.test(u)) { S.link = u; store.save(JSON.stringify(S)); showNav(); }
+}
 const driveSoon = () => {};
 let testing = null, S = null;
 try { S = JSON.parse(localStorage.getItem('tables')); } catch (e) { /* unreadable: start empty */ }
@@ -37,10 +63,15 @@ let V = { tab: 'orders', table: +sessionStorage.getItem('table') || 0, cat: null
 const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 function view() {
   sessionStorage.setItem('table', V.table);
+  if (V.tab === 'bookings' && !bkLink()) V.tab = 'orders';
+  if (V.tab === 'bookings') return bookingsView();
   if (V.table) return tableView();
   return tablesView() + (installed ? '' : '<p class="install">To keep this as an app: tap Safari\'s Share button, then <b>Add to Home Screen</b>, and use it from there.</p>');
 }
-function showNav() { document.getElementById('nav').hidden = true; }
+function showNav() {
+  const nav = $('#nav'); nav.hidden = !bkLink() || (V.tab === 'orders' && !!V.table);
+  nav.innerHTML = [['orders', 'Orders'], ['bookings', 'Bookings']].map(([t, n]) => `<button data-do="tab" data-id="${t}" ${V.tab === t ? 'aria-current="page"' : ''}>${n}</button>`).join('');
+}
 function render() {
   const old = {};
   document.querySelectorAll('[data-keep]').forEach(e => old[e.dataset.keep] = [e.scrollTop, e.scrollLeft, e.value]);
@@ -245,7 +276,7 @@ function connect() {
     if (many) Object.keys(m.data || {}).forEach(k => put(raw = raw || {}, m.path + '/' + k, m.data[k]));
     else if (m.path === '/') raw = m.data || {}; else put(raw = raw || {}, m.path, m.data);
     if (!live) { live = true; retry = 0; }
-    merge(); refreshStatus(); flush();
+    merge(); roomNews(); refreshStatus(); flush();
   };
   on('put', change(false)); on('patch', change(true)); on('keep-alive', () => {});
   on('cancel', lost); on('auth_revoked', lost); on('error', lost);
@@ -255,7 +286,7 @@ function lost() {
   disconnect(); refreshStatus(); const me = S.share; if (!me) return;
   retryTimer = setTimeout(connect, Math.min(30000, 1500 * Math.pow(2, retry++)));
   ask(roomUrl('', 'shallow=true&')).then(r => {
-    if (S.share === me && (r.status === 401 || r.status === 403)) { me.bad = true; disconnect(); store.save(JSON.stringify(S)); refreshStatus(); }
+    if (S.share === me && (r.status === 401 || r.status === 403)) { me.bad = true; if (!OWNER) S.bk = S.link = null; disconnect(); store.save(JSON.stringify(S)); if (!OWNER && V.tab === 'bookings') { closeSheet(); render(); } showNav(); refreshStatus(); }
   }).catch(() => {});
 }
 function shareSoon() { clearTimeout(sendTimer); if (S.share) sendTimer = setTimeout(flush, 60); }
@@ -335,6 +366,176 @@ async function join() {
     buttons: [['Add them to the shared tables', 'main', () => start(true)], ['Delete them from this phone', 'bad', () => start(false)]] });
 }
 
+/* ---------- bookings ----------
+   The Google Sheets are the master copy. S.bk.weeks keeps the last version seen of each week for looking at offline;
+   a change is only accepted once Google has saved it, so nothing is ever half booked. */
+const SLOTS = 25, BKW = 88;
+const slot = s => 10 + Math.floor(s / 2) + ':' + (s % 2 ? '30' : '00');
+const bkTone = x => /\byes\b/i.test(x) ? 'here' : /drink/i.test(x) ? 'drinks' : 'due'; // same order as the sheet's colours
+const bkCovers = x => { const m = /(\d+)\s*(?:pax|people|ppl)/i.exec(x); return m ? +m[1] : 0; };
+const fromKey = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const dayIdx = d => (d.getDay() + 6) % 7;
+const longDay = d => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+let bkAsk = {}, bkLoading = {}, bkError = {};
+const bkWeek = k => S.bk && S.bk.weeks[k];
+function bkSend(body, fn) { const id = uid(); bkAsk[id] = fn; const l = bkLink(); store.post(id, l.url, JSON.stringify(Object.assign({}, l.auth, body))); }
+function bkReply(reached, text) {
+  const r = readReply(reached, text); if (!r.error) return r;
+  const code = r.offline ? 'offline' : /Bad data/.test(r.error) ? 'old' : (/Google said: (taken|changed|viewonly|missing)$/.exec(r.error) || [])[1];
+  return { error: { offline: 'No connection to Google.', old: 'The Google script needs updating before bookings will work.', taken: 'That table is already booked for some of that time.',
+    changed: 'Someone has just changed that booking in the sheet. Look at it again first.', viewonly: 'That week is view only.', missing: 'There is no sheet for that week yet.' }[code] || r.error, code };
+}
+function bkKeep(weeks) {
+  S.bk = S.bk || { weeks: {} };
+  weeks.forEach(w => { S.bk.weeks[w.week] = Object.assign({ at: Date.now() }, w); delete bkError[w.week]; });
+  Object.keys(S.bk.weeks).sort((a, b) => S.bk.weeks[b].at - S.bk.weeks[a].at).slice(20).forEach(k => delete S.bk.weeks[k]);
+  store.save(JSON.stringify(S));
+}
+function bkLoad(k) {
+  if (!bkLink() || bkLoading[k]) return;
+  bkLoading[k] = true;
+  bkSend({ action: 'week', week: k }, (reached, text) => {
+    const r = bkReply(reached, text); delete bkLoading[k];
+    if (r.error) bkError[k] = r.error; else bkKeep(r.weeks);
+    bkShow(); if ($('#bb')) bkTables(); if ($('#bkcal')) bkCal();
+  });
+}
+/* Redraws only when Bookings is on screen, and not under someone's finger. */
+function bkShow() { if (V.tab === 'bookings') { if (pressing) setTimeout(bkShow, 200); else { render(); if (V.bk && V.bk.unseen) bkScroll(); } } }
+const bkDay = () => V.bk || (V.bk = { day: key(biz()), mode: 'day' });
+const bkMon = d => key(monday(d));
+function bkFresh() { if (V.tab !== 'bookings') return; const k = bkMon(fromKey(bkDay().day)), w = bkWeek(k); if (!w || Date.now() - w.at > 20000) bkLoad(k); }
+setInterval(() => { if (!document.hidden) bkFresh(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) bkFresh(); });
+
+function bookingsView() {
+  if (!bkLink()) return `<header><h1>Bookings</h1></header><p style="padding:0 16px">${bkNone}</p>`;
+  const v = bkDay(), d = fromKey(v.day), k = bkMon(d), w = bkWeek(k), wk = v.mode === 'week', step = wk ? 7 : 1;
+  const at = w && new Date(w.at), state = bkLoading[k] ? (w ? 'Checking for changes…' : 'Loading…') : bkError[k] ? bkError[k] + (w ? ` Showing ${pad(at.getHours())}:${pad(at.getMinutes())}.` : '')
+    : w ? `Updated ${pad(at.getHours())}:${pad(at.getMinutes())}` + (w.missing || w.change ? '' : ' · View only') : '';
+  const label = wk ? `${short(monday(d))} – ${short(plus(monday(d), 6))}` : longDay(d), now = wk ? k === bkMon(biz()) : v.day === key(biz());
+  return `<header><h1>Bookings</h1><button class="btn main" data-do="bkNew">New booking</button></header>
+  <div class="bkbar"><button class="btn" data-do="bkMode" data-id="day" aria-pressed="${!wk}">Day</button><button class="btn" data-do="bkMode" data-id="week" aria-pressed="${wk}">Week</button>
+    <button class="icon" data-do="bkGo" data-id="${-step}" aria-label="${wk ? 'Previous week' : 'Previous day'}">←</button><button class="bkwhen" data-do="bkPick" aria-label="Choose a date, showing ${label}">${label}<small>${now ? (wk ? 'This week' : 'Today') + ' · ' : ''}Calendar ▾</small></button><button class="icon" data-do="bkGo" data-id="${step}" aria-label="${wk ? 'Next week' : 'Next day'}">→</button></div>
+  <button class="share ${bkError[k] ? 'bad' : ''}" data-do="bkRefresh">${esc(state)}</button>
+  ${!w ? '' : w.missing ? '<p style="padding:0 16px">There is no reservations sheet for this week yet.</p>' : wk ? bkWeekHtml(w, k) : bkDayHtml(w, d)}`;
+}
+function bkSum(list) {
+  const real = list.filter(b => !/^\s*full\b/i.test(b.x)), c = real.reduce((t, b) => t + bkCovers(b.x), 0), here = real.filter(b => bkTone(b.x) === 'here').length;
+  return real.length ? `${real.length} booking${real.length > 1 ? 's' : ''} · ${c} covers${here ? ` · ${here} here` : ''}` : 'No bookings';
+}
+const bkId = (day, b, tables) => esc([day, tables[b.t].name, b.s].join('|'));
+function bkDayHtml(w, d) {
+  const i = dayIdx(d), day = w.days[i], T = day.tables, CW = BKW, RH = 38, HH = 40, busy = {};
+  day.list.forEach(b => { for (let s = b.s; s < b.s + b.n; s++) busy[b.t + ',' + s] = 1; });
+  let h = `<p class="bksum">${bkSum(day.list)}</p><div class="bkgrid" data-keep="bk${key(d)}"><div style="width:${56 + T.length * CW}px;height:${HH + SLOTS * RH}px">
+    <div class="bkhead"><i></i>${T.map(t => `<b>${esc(t.name)}<small>${t.seats ? 'seats ' + t.seats : ''}</small></b>`).join('')}</div>`;
+  for (let s = 0; s < SLOTS; s++) h += `<div class="bkrow"><i>${slot(s)}</i>${T.map((t, c) => busy[c + ',' + s] || !w.change ? '<span></span>' : `<button data-do="bkFree" data-id="${esc(t.name)}|${s}" aria-label="Book table ${esc(t.name)} at ${slot(s)}"></button>`).join('')}</div>`;
+  return h + day.list.map(b => `<button class="bk ${bkTone(b.x)}" data-do="bkOpen" data-id="${bkId(key(d), b, T)}" style="left:${56 + b.t * CW + 2}px;top:${HH + b.s * RH + 1}px;width:${CW - 4}px;height:${b.n * RH - 3}px">${esc(b.x)}</button>`).join('') + '</div></div>';
+}
+function bkWeekHtml(w, k) {
+  return `<div class="scroll bkweek" data-keep="bkw${k}">${w.days.map((day, i) => {
+    const d = plus(fromKey(k), i), list = day.list.slice().sort((a, b) => a.s - b.s || a.t - b.t);
+    return `<section><button class="bkdate" data-do="bkDate" data-id="${key(d)}"><b>${longDay(d)}</b><span>${bkSum(list)}</span></button>${list.map(b => `<button class="bkline ${bkTone(b.x)}" data-do="bkOpen" data-id="${bkId(key(d), b, day.tables)}"><b>${slot(b.s)}</b><span>${esc(b.x)}<small>Table ${esc(day.tables[b.t].name)}</small></span></button>`).join('')}</section>`;
+  }).join('')}</div>`;
+}
+/* Opening the day shows the evening, or the first booking if that is earlier. */
+function bkScroll() {
+  const g = $('.bkgrid'); bkDay().unseen = !g && V.bk.mode === 'day'; if (!g) return;
+  const w = bkWeek(bkMon(fromKey(V.bk.day))), list = w.days[dayIdx(fromKey(V.bk.day))].list, h = new Date().getHours();
+  const first = V.bk.day === key(new Date()) && h >= 11 ? (h - 10) * 2 - 2 : list.length ? Math.min(...list.map(b => b.s)) : 14;
+  g.scrollTop = Math.max(0, first) * 38;
+  const next = list.filter(b => b.s + b.n > first).map(b => b.t); // no bookings hidden off to the right
+  if (next.length) g.scrollLeft = Math.max(0, 56 + (Math.min(...next) + 1) * BKW - g.clientWidth);
+}
+function bkFind(id) {
+  const [day, table, s] = id.split('|'), w = bkWeek(bkMon(fromKey(day))); if (!w || w.missing) return null;
+  const D = w.days[dayIdx(fromKey(day))], b = D.list.find(x => x.s === +s && D.tables[x.t].name === table);
+  return b && { id, day, table, s: +s, n: b.n, x: b.x, change: w.change };
+}
+/* Month calendar. Each day shows its covers once that week has been read from its sheet. */
+function bkCal() {
+  const m = fromKey(V.bk.cal), first = monday(m), today = key(biz()), weeks = []; let bad = '', wait = false;
+  for (let d = first; d < new Date(m.getFullYear(), m.getMonth() + 1, 1); d = plus(d, 7)) weeks.push(d);
+  const cells = weeks.map(d => {
+    const k = key(d), w = bkWeek(k); if (bkLoading[k]) wait = true; else if (bkError[k]) bad = bkError[k];
+    return [0, 1, 2, 3, 4, 5, 6].map(i => {
+      const x = plus(d, i), id = key(x); if (x.getMonth() !== m.getMonth()) return '<span></span>';
+      const list = w && !w.missing ? w.days[i].list.filter(b => !/^\s*full\b/i.test(b.x)) : [], c = list.reduce((t, b) => t + bkCovers(b.x), 0);
+      return `<button type="button" data-do="bkDate" data-id="${id}" class="${id === today ? 'now' : ''}" aria-pressed="${id === V.bk.day}" aria-label="${longDay(x)}${list.length ? `, ${list.length} booking${list.length > 1 ? 's' : ''}, ${c} covers` : ''}">${x.getDate()}<small>${list.length ? c || '•' : w ? '' : '·'}</small></button>`;
+    }).join('');
+  }).join('');
+  $('#sheet').innerHTML = `<form data-form="none" id="bkcal"><div class="calhead"><button type="button" class="icon" data-do="bkMonth" data-id="-1" aria-label="Previous month">←</button><h2>${m.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h2><button type="button" class="icon" data-do="bkMonth" data-id="1" aria-label="Next month">→</button></div>
+    <div class="cal">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => `<i>${x}</i>`).join('')}${cells}</div>
+    <p class="calnote" role="status">${bad ? esc(bad) : wait ? 'Checking the sheets…' : 'Small numbers are covers booked.'}</p>
+    <div class="row"><button type="button" class="btn" data-do="bkToday">Today</button><button type="button" class="btn" data-do="bkGo" data-id="7">Next week</button></div>
+    <button type="button" class="btn" data-do="closeSheet">Close</button></form>`;
+  $('#sheet').hidden = false; return weeks;
+}
+/* Reads only the weeks of the month that are missing or old. */
+function bkMonthShow(d) {
+  V.bk.cal = key(new Date(d.getFullYear(), d.getMonth(), 1));
+  bkCal().forEach(x => { const w = bkWeek(key(x)); if (!w || Date.now() - w.at > 300000) bkLoad(key(x)); });
+  bkCal();
+}
+const bkRef = b => ({ week: bkMon(fromKey(b.day)), day: dayIdx(fromKey(b.day)), table: b.table, s: b.s });
+/* Sends a change and closes the box only when Google has saved it. */
+function bkSave(from, to, done) {
+  const go = $('#sheet .main'), err = m => { const e = $('#be'); if (e) { e.textContent = m; document.querySelectorAll('#sheet button').forEach(b => b.disabled = false); } else toast(m); };
+  document.querySelectorAll('#sheet button').forEach(b => { if (b.dataset.do !== 'closeSheet') b.disabled = true; }); if ($('#be')) $('#be').textContent = 'Saving…'; if (go) go.blur();
+  const mark = $('#be');
+  bkSend({ action: 'booking', from: from && Object.assign(bkRef(from), { was: from.x }), to: to && Object.assign(bkRef(to), { n: to.n, text: to.x }) }, (reached, text) => {
+    const r = bkReply(reached, text);
+    if (r.error) { [from, to].forEach(b => b && bkLoad(bkMon(fromKey(b.day)))); const m = r.code === 'offline' ? 'No connection, so this may not have saved. Try again.' : r.error; return mark && mark.isConnected ? err(m) : toast(m); }
+    bkKeep(r.weeks); if (mark && mark.isConnected) closeSheet();
+    if (to) V.bk = { day: to.day, mode: bkDay().mode }; bkShow(); toast(done);
+  });
+}
+function bkOpen(id) {
+  const b = bkFind(id); if (!b) return;
+  const here = bkTone(b.x) === 'here', end = b.s + b.n;
+  $('#sheet').innerHTML = `<form data-form="none"><h2>Table ${esc(b.table)}, ${longDay(fromKey(b.day))}, ${slot(b.s)}${end < SLOTS ? ' to ' + slot(end) : ''}</h2><p class="bktext">${esc(b.x)}</p><p id="be" role="status" style="color:var(--hot)">${b.change ? '' : 'This week is view only.'}</p>
+    ${b.change ? `<button type="button" class="btn main" data-do="bkHere" data-id="${esc(id)}">${here ? 'Not here yet' : 'They are here'}</button><button type="button" class="btn" data-do="bkEdit" data-id="${esc(id)}">Change or move</button><button type="button" class="btn bad" data-do="bkCancel" data-id="${esc(id)}">Cancel booking</button>` : ''}
+    <button type="button" class="btn" data-do="closeSheet">Close</button></form>`;
+  $('#sheet').hidden = false;
+}
+let bkEditing = null;
+function bkForm(b, edit) {
+  bkEditing = edit || null; const opt = (v, l, on) => `<option value="${esc(v)}" ${on ? 'selected' : ''}>${esc(l)}</option>`;
+  const times = Array.from({ length: SLOTS }, (_, s) => opt(s, slot(s), s === b.s)).join(''), longs = [1, 2, 3, 4, 5, 6, 8, 10].concat([1, 2, 3, 4, 5, 6, 8, 10].includes(b.n) ? [] : b.n).map(n => opt(n, n / 2 + (n === 2 ? ' hour' : ' hours'), n === b.n)).join('');
+  $('#sheet').innerHTML = `<form data-form="book"><h2>${edit ? 'Change booking' : 'New booking'}</h2>
+    <div class="row"><label class="fld">Date<input id="bd" type="date" value="${b.day}" required></label><label class="fld">Time<select id="bt">${times}</select></label></div>
+    ${edit ? `<label class="fld">Booking<textarea id="bx">${esc(edit.x)}</textarea></label>` : `<div class="row"><label class="fld">Covers<input id="bc" inputmode="numeric" maxlength="3" autocomplete="off"></label><label class="fld">For<select id="bk">${opt('food', 'Food', true)}${opt('drinks', 'Drinks')}</select></label></div>
+    <label class="fld">Name<input id="bn" autocomplete="off" autocapitalize="words"></label><label class="fld">Phone<input id="bp" inputmode="tel" autocomplete="off"></label><label class="fld">Allergies and notes<input id="ba" autocomplete="off" autocapitalize="sentences"></label>`}
+    <div class="row"><label class="fld">Table<select id="bb" data-want="${esc(b.table || '')}"></select></label><label class="fld">Length<select id="bl">${longs}</select></label></div>
+    <p id="be" role="status" style="color:var(--hot)"></p><button class="btn main">${edit ? 'Save changes' : 'Book table'}</button><button type="button" class="btn" data-do="closeSheet">Cancel</button></form>`;
+  $('#sheet').hidden = false; bkTables();
+}
+/* Lists the tables with what is free at that time; unless one was picked, suggests the smallest that fits. */
+function bkTables() {
+  const sel = $('#bb'), day = $('#bd').value; if (!sel) return; if (!day) { sel.innerHTML = ''; return; }
+  const k = bkMon(fromKey(day)), w = bkWeek(k), say = t => { sel.innerHTML = `<option value="">${esc(t)}</option>`; };
+  if (!w) { if (!bkError[k]) bkLoad(k); return say(bkError[k] || 'Loading…'); }
+  if (w.missing) return say('No sheet for that week'); if (!w.change) return say('That week is view only');
+  const D = w.days[dayIdx(fromKey(day))], s = +$('#bt').value, n = +$('#bl').value, need = $('#bx') ? bkCovers($('#bx').value) : +$('#bc').value || 0, e = bkEditing;
+  const list = D.tables.filter(t => t.name).map(t => ({ t, free: !D.list.some(b => D.tables[b.t] === t && b.s < s + n && b.s + b.n > s && !(e && e.day === day && e.table === t.name && e.s === b.s)) }));
+  const want = sel.dataset.want, fits = list.filter(x => x.free && x.t.seats >= need).sort((a, b) => a.t.seats - b.t.seats)[0], pick = list.some(x => x.free && x.t.name === want) ? want : fits ? fits.t.name : '';
+  sel.innerHTML = (pick ? '' : '<option value="">Nothing big enough is free</option>') + list.map(({ t, free }) => `<option value="${esc(t.name)}" ${t.name === pick ? 'selected' : ''} ${free ? '' : 'disabled'}>${esc(t.name)}${free ? t.seats ? ` (seats ${t.seats})` : '' : ' (booked)'}</option>`).join('');
+}
+document.addEventListener('input', e => {
+  if (e.target.closest('[data-form=book]')) $('#be').textContent = '';
+  if (e.target.id === 'bb') e.target.dataset.want = e.target.value;
+  else if (['bd', 'bt', 'bl', 'bc', 'bx'].includes(e.target.id)) bkTables();
+});
+function bkSubmit() {
+  const g = id => $(id).value.trim(), err = m => { $('#be').textContent = m; };
+  if (!g('#bd')) return err('Choose a date.');
+  const x = bkEditing ? g('#bx') : [g('#bc') && g('#bc').replace(/\D/g, '') + 'pax', g('#bk'), g('#bn'), g('#ba'), g('#bp')].filter(Boolean).join(' ');
+  if (bkEditing ? !x : !+g('#bc').replace(/\D/g, '') || !g('#bn')) return err(bkEditing ? 'Type the booking details.' : 'Enter the number of covers and a name.');
+  if (!g('#bb')) return err('Choose a free table.');
+  const to = { day: g('#bd'), table: g('#bb'), s: +g('#bt'), n: +g('#bl'), x };
+  bkSave(bkEditing, to, `${bkEditing ? 'Saved' : 'Booked'}: table ${to.table}, ${longDay(fromKey(to.day))}, ${slot(to.s)}`);
+}
 /* ---------- moving tables and repeating rounds ---------- */
 function moveTable(from, to) {
   const merging = inUse(to);
@@ -412,6 +613,9 @@ document.addEventListener('focusin', e => { if (e.target.id === 'find') $('.tv')
 document.addEventListener('focusout', e => { if (e.target.id === 'find') setTimeout(() => { const f = $('#find'); if (f && !V.q && document.activeElement !== f) $('.tv').classList.remove('finding'); }, 300); });
 function removeLine(id) { const x = line(id); if (x) undoable(x.name + ' removed', S.tables, V.table, () => S.tables[V.table] = lines(V.table).filter(y => y.id !== id)); }
 const act = {
+  tab(id) {
+    V.tab = id; if (id === 'bookings') { render(); bkScroll(); bkFresh(); }
+  },
   table(id) { V.table = +id; V.cat = null; V.mod = ''; V.q = ''; },
   back() { handleBack(); },
   cat(id) { V.cat = id; V.mod = ''; V.q = ''; },
@@ -474,10 +678,32 @@ const act = {
     drawRepeat(); return true;
   },
   rtoggle(i) { R[i].on = !R[i].on; drawRepeat(); return true; },
+  bkMode(m) { bkDay().mode = m; render(); bkScroll(); return true; },
+  bkPick() { bkMonthShow(fromKey(bkDay().day)); return true; },
+  bkMonth(by) { const d = fromKey(V.bk.cal); bkMonthShow(new Date(d.getFullYear(), d.getMonth() + +by, 1)); return true; },
+  bkGo(by) { closeSheet(); V.bk.day = key(plus(fromKey(V.bk.day), +by)); render(); bkScroll(); bkFresh(); return true; },
+  bkToday() { closeSheet(); V.bk.day = key(biz()); render(); bkScroll(); bkFresh(); return true; },
+  bkDate(k) { closeSheet(); V.bk = { day: k, mode: 'day' }; render(); bkScroll(); bkFresh(); return true; },
+  bkRefresh() { bkLoad(bkMon(fromKey(V.bk.day))); render(); return true; },
+  bkNew() { const w = bkWeek(bkMon(fromKey(bkDay().day))); bkForm({ day: w && !w.missing && !w.change ? key(biz()) : V.bk.day, s: 18, n: 4 }); return true; },
+  bkFree(id) { const [table, s] = id.split('|'); bkForm({ day: V.bk.day, table, s: +s, n: 4 }); return true; },
+  bkOpen(id) { bkOpen(id); return true; },
+  bkEdit(id) { const b = bkFind(id); if (b) bkForm(b, b); else closeSheet(); return true; },
+  bkHere(id) {
+    const b = bkFind(id); if (!b) { closeSheet(); return true; }
+    const here = bkTone(b.x) === 'here', x = here ? b.x.replace(/\s*\byes\b/ig, '').trim() : b.x.trim() + ' yes';
+    if (x) bkSave(b, Object.assign({}, b, { x }), here ? 'Marked as not here yet' : 'Marked as here'); return true;
+  },
+  bkCancel(id) {
+    const b = bkFind(id); if (!b) { closeSheet(); return true; }
+    $('#sheet').innerHTML = `<form data-form="none"><h2>Cancel this booking?</h2><p class="bktext">${esc(b.x)}</p><p>It is removed from the sheet as well.</p><p id="be" role="status" style="color:var(--hot)"></p>
+      <button type="button" class="btn bad" data-do="bkGone" data-id="${esc(id)}">Yes, cancel booking</button><button type="button" class="btn" data-do="closeSheet">Keep it</button></form>`; return true;
+  },
+  bkGone(id) { const b = bkFind(id); if (b) bkSave(b, null, 'Booking cancelled'); else closeSheet(); return true; },
   share() {
     if (!S.share || S.share.bad) joinSheet();
-    else sheet({ title: 'Shared orders', text: shareStatus() + (Object.keys(pending()).length ? ' Leaving now loses changes that have not been sent.' : ''), buttons: [['OK', 'main', () => {}],
-      ['Leave shared orders', 'bad', () => { disconnect(); S.share = null; S.tables = {}; S.notes = {}; V.table = 0; }]] });
+    else sheet({ title: 'Shared orders', text: shareStatus() + (Object.keys(pending()).length ? ' Leaving now loses changes that have not been sent.' : '') + (OWNER ? staffBookings() : ''), buttons: [['OK', 'main', () => {}],
+      ['Leave shared orders', 'bad', () => { disconnect(); S.share = null; S.tables = {}; S.notes = {}; V.table = 0; if (!OWNER) S.bk = S.link = null; }]] });
     return true;
   },
   closeSheet() { closeSheet(); return true; },
@@ -499,6 +725,7 @@ document.addEventListener('submit', e => {
   if (e.target.dataset.form === 'tnote') return saveNote();
   if (e.target.dataset.form === 'repeat') return addRepeat();
   if (e.target.dataset.form === 'none') return;
+  if (e.target.dataset.form === 'book') return bkSubmit();
   const v = $('#custom').value.trim(); if (!v) return;
   $('#toast').hidden = true; undoFn = null;
   $('#custom').value = ''; addLine(v); $('#custom').focus();
