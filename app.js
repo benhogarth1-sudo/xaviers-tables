@@ -14,12 +14,13 @@ function cat(name, spec, extra) {
   return Object.assign({ id: uid(), name, items }, extra);
 }
 const buildMenu = m => m.menu.map(c => cat(c.name, c.items, Object.assign({}, c.mods && { mods: c.mods }, c.sizes && { sizes: c.sizes })));
-function save() { if (!store.save(JSON.stringify(S))) toast('Could not save. Check phone storage.'); driveSoon(); }
+function save() { if (S.share) normalise(); if (!store.save(JSON.stringify(S))) toast('Could not save. Check phone storage.'); driveSoon(); shareSoon(); }
 
 const lines = n => S.tables[n] || [];
 const curCat = () => S.menu.find(c => c.id === V.cat) || S.menu[0];
 
 /* Staff version: tables only. Built by build-staff.py from the main app. */
+const OWNER = false;
 const store = { save: s => { try { localStorage.setItem('tables', s); return true; } catch (e) { return false; } } };
 const driveSoon = () => {};
 let testing = null, S = null;
@@ -51,7 +52,7 @@ const covers = t => t.covers ? t.covers + (t.covers === '1' ? ' cover' : ' cover
 const about = n => { const t = S.notes[n]; return t ? [covers(t), t.name].filter(Boolean).join(' · ') : ''; };
 const unentered = ls => ls.filter(x => !x.done).reduce((t, x) => t + x.qty, 0);
 function tablesView() {
-  let h = `<header><h1>Tables</h1><button class="btn bad" data-do="clearTables" ${openTables().length ? '' : 'disabled'}>Clear all tables</button></header><div class="tables">`;
+  let h = `<header><h1>Tables</h1>${S.share && !OWNER ? '' : `<button class="btn bad" data-do="clearTables" ${openTables().length ? '' : 'disabled'}>Clear all tables</button>`}</header>${shareBar()}<div class="tables">`;
   for (let n = 1; n <= TABLES; n++) {
     const l = lines(n), todo = unentered(l);
     h += `<button data-do="table" data-id="${n}" aria-label="Table ${n}" class="${todo ? 'open' : l.length ? 'till' : inUse(n) ? 'seated' : ''}"><b>${n}</b>${S.notes[n] && S.notes[n].allergy ? '<em>Allergy</em>' : ''}${about(n) ? `<span>${esc(about(n))}</span>` : ''}<span>${todo ? todo + ' to enter' : l.length ? 'On till' : ''}</span></button>`;
@@ -63,12 +64,12 @@ function tableView() {
   return `<header style="padding-left:4px"><button class="icon" data-do="back" aria-label="Back">←</button><h1>Table ${n}</h1>
     <button class="btn" data-do="allTill" ${l.some(x => !x.done) ? '' : 'disabled'}>All on till</button>
     <button class="btn bad" data-do="clear" ${inUse(n) ? '' : 'disabled'}>Clear all</button></header>
-  <div class="tools"><button class="btn" data-do="tnote">${S.notes[n] ? 'Edit note' : 'Table note'}</button><button class="btn" data-do="move" ${inUse(n) ? '' : 'disabled'}>Move table</button><button class="btn" data-do="repeat" ${l.length ? '' : 'disabled'}>Repeat round</button></div>
+  <div class="tools"><button class="btn" data-do="tnote">${S.notes[n] ? 'Edit note' : 'Table note'}</button><button class="btn" data-do="move" ${inUse(n) ? '' : 'disabled'}>Move table</button><button class="btn" data-do="repeat" ${l.length ? '' : 'disabled'}>Repeat round</button></div>${shareBar()}
   ${S.notes[n] ? `<button class="banner" data-do="tnote">${S.notes[n].allergy ? `<strong>Allergy: ${esc(S.notes[n].allergy)}</strong>` : ''}${about(n) ? `<span>${esc(about(n))}</span>` : ''}</button>` : ''}
   <div class="tv"><div class="order" data-keep="order${n}">${l.length ? l.map(x => `<div class="line ${x.done ? 'done' : ''}">
     <button class="icon" data-do="less" data-id="${x.id}" aria-label="One less ${esc(x.name)}">−</button><span class="q">${x.qty}</span>
     <button class="icon" data-do="more" data-id="${x.id}" aria-label="One more ${esc(x.name)}">+</button>
-    <button class="name" data-do="note" data-id="${x.id}">${esc(x.name)}${x.note ? `<small>${esc(x.note)}</small>` : ''}</button>
+    <button class="name" data-do="note" data-id="${x.id}">${esc(x.name)}${x.note ? `<small>${esc(x.note)}</small>` : ''}${S.share && x.by && x.by !== S.share.name ? `<small class="by">${esc(x.by)}</small>` : ''}</button>
     <button class="tick" data-do="till" data-id="${x.id}" aria-pressed="${!!x.done}">Till <i>${x.done ? '✓' : ''}</i></button></div>`).join('')
     : '<p>Nothing ordered yet. Tap items below to add them. Tap an item in the order to give it a note.</p>'}</div>
   <div class="chips" data-keep="chips">${S.menu.map(m => `<button data-do="cat" data-id="${m.id}" aria-pressed="${m === c}">${esc(m.name)}</button>`).join('')}</div>
@@ -100,11 +101,202 @@ function toast(msg, undo) {
 /* Undo restores just the part that was changed. */
 function undoable(msg, obj, k, change) { undoAll(msg, [[obj, k]], change); }
 function undoAll(msg, parts, change, after) {
+  /* With shared orders, undo reverses this change only and leaves alone what others did since. */
+  if (S.share && parts.some(([o, k]) => o === S.tables || o === S.notes || (o === S && (k === 'tables' || k === 'notes')))) {
+    normalise(); const was = flat(); change(); normalise(); const ops = diff(flat(), was);
+    return toast(msg, () => { unflat(patch(flat(), ops)); if (after) after(); });
+  }
   const before = parts.map(([o, k]) => JSON.stringify(o[k]));
   change(); toast(msg, () => {
     parts.forEach(([o, k], i) => { if (before[i] === undefined) delete o[k]; else o[k] = JSON.parse(before[i]); });
     if (after) after();
   });
+}
+
+/* ---------- shared orders ----------
+   Every phone keeps a full copy in S.tables/S.notes. S.share.base is the last known server copy, so the difference
+   between the two is what this phone still has to send. Changes go up item by item, never as whole tables, so
+   two people on one table cannot overwrite each other. Quantities are stored as one number per phone and added
+   up, so sending a change twice does no harm. */
+const FIELDS = { name: 'string', note: 'string', by: 'string', done: 'boolean', drink: 'boolean', r: 'number', t: 'number', o: 'number' };
+const NOTE = ['covers', 'name', 'allergy'], EMPTY = { string: '', boolean: false, number: 0 };
+const KEY = /^[\w-]{1,40}$/, copy = x => JSON.parse(JSON.stringify(x)), sum = q => Object.keys(q || {}).reduce((t, k) => t + q[k], 0);
+const shown = q => Math.max(1, sum(q)); // two people pressing minus together must not lose the item
+let raw = null, stream = null, live = false, busy = false, beat = 0, retry = 0, retryTimer, sendTimer;
+
+/* Gives new lines an owner and turns quantity changes into this phone's own share of the total. */
+function normalise() {
+  const me = S.share;
+  Object.keys(S.tables).forEach(n => S.tables[n].forEach(x => {
+    if (!x.q) { x.q = { [me.dev]: x.qty }; if (!x.by) x.by = me.name; if (!x.o) x.o = x.t || Date.now(); }
+    else if (x.qty !== shown(x.q)) x.q[me.dev] = (x.q[me.dev] || 0) + x.qty - sum(x.q);
+  }));
+}
+function flat() {
+  const f = { l: {}, n: {} };
+  Object.keys(S.tables).forEach(n => S.tables[n].forEach(x => {
+    const y = f.l[x.id] = { tb: +n, q: Object.assign({}, x.q) };
+    Object.keys(FIELDS).forEach(k => { const v = x[k] == null ? EMPTY[FIELDS[k]] : x[k]; y[k] = FIELDS[k] === 'string' ? String(v).slice(0, 200) : v; });
+  }));
+  Object.keys(S.notes).forEach(n => { const t = {}; NOTE.forEach(k => { if (S.notes[n][k]) t[k] = String(S.notes[n][k]).slice(0, 200); }); if (Object.keys(t).length) f.n['t' + n] = t; });
+  return f;
+}
+function unflat(f) {
+  S.tables = {}; S.notes = {};
+  Object.keys(f.l).sort((a, b) => f.l[a].o - f.l[b].o || (a < b ? -1 : 1)).forEach(id => {
+    const x = Object.assign({ id, qty: shown(f.l[id].q) }, copy(f.l[id])), n = x.tb; delete x.tb;
+    x.q = {}; Object.keys(f.l[id].q).sort().forEach(k => x.q[k] = f.l[id].q[k]);
+    (S.tables[n] = S.tables[n] || []).push(x);
+  });
+  Object.keys(f.n).forEach(t => S.notes[t.slice(1)] = Object.assign({ covers: '', name: '', allergy: '' }, f.n[t]));
+}
+/* Only well-formed data from the server is used. */
+function clean(r) {
+  const f = { l: {}, n: {} }, l = (r && r.l) || {}, n = (r && r.n) || {};
+  Object.keys(l).forEach(id => {
+    const x = l[id]; if (!KEY.test(id) || !x || typeof x !== 'object' || !(x.tb >= 1 && x.tb <= TABLES) || x.tb % 1 || typeof x.name !== 'string' || !x.q || typeof x.q !== 'object') return;
+    const y = f.l[id] = { tb: x.tb, q: {} };
+    Object.keys(x.q).forEach(k => { if (typeof x.q[k] === 'number') y.q[k] = x.q[k]; });
+    Object.keys(FIELDS).forEach(k => y[k] = typeof x[k] === FIELDS[k] ? x[k] : EMPTY[FIELDS[k]]);
+  });
+  Object.keys(n).forEach(t => {
+    const m = /^t(\d+)$/.exec(t); if (!m || m[1] < 1 || m[1] > TABLES || !n[t]) return;
+    const y = {}; NOTE.forEach(k => { if (n[t][k] && typeof n[t][k] === 'string') y[k] = n[t][k]; }); if (Object.keys(y).length) f.n[t] = y;
+  });
+  return f;
+}
+/* What turns a into b, as { 'l/id/field': value }; null deletes. */
+function diff(a, b) {
+  const ops = {}, sub = (x, y, p) => Object.keys(Object.assign({}, x, y)).forEach(k => { if (x[k] !== y[k]) ops[p + k] = y[k] === undefined ? null : y[k]; });
+  Object.keys(a.l).forEach(id => { if (!b.l[id]) ops['l/' + id] = null; });
+  Object.keys(b.l).forEach(id => {
+    const x = a.l[id], y = b.l[id]; if (!x) { ops['l/' + id] = y; return; }
+    sub(Object.assign({}, x, { q: 0 }), Object.assign({}, y, { q: 0 }), `l/${id}/`); sub(x.q, y.q, `l/${id}/q/`);
+  });
+  Object.keys(Object.assign({}, a.n, b.n)).forEach(t => sub(a.n[t] || {}, b.n[t] || {}, `n/${t}/`));
+  return ops;
+}
+/* Changes to an item that has since been removed are dropped. */
+function patch(f, ops) {
+  Object.keys(ops).forEach(p => { const k = p.split('/'); if (k[0] === 'l' && k.length > 2 && !f.l[k[1]]) return; put(f, p, copy(ops[p])); });
+  Object.keys(f.n).forEach(t => { if (!Object.keys(f.n[t]).length) delete f.n[t]; });
+  return f;
+}
+function put(o, path, v) {
+  const k = path.split('/').filter(Boolean), last = k.pop();
+  k.forEach(x => { if (!o[x] || typeof o[x] !== 'object') o[x] = {}; o = o[x]; });
+  if (v === null) delete o[last]; else o[last] = v;
+}
+const pending = () => S.share ? diff(S.share.base, flat()) : {};
+/* Takes in the server's latest, keeping whatever this phone has not sent yet. */
+function merge(skip = []) {
+  const ops = pending(), before = JSON.stringify([S.tables, S.notes]); skip.forEach(p => delete ops[p]);
+  S.share.base = clean(raw); unflat(patch(copy(S.share.base), ops));
+  if (JSON.stringify([S.tables, S.notes]) !== before || skip.length) { store.save(JSON.stringify(S)); refresh(); }
+}
+
+const roomUrl = (path, query) => `${SHARE.url}/rooms/${S.share.code}${path}.json?${query || ''}${SHARE.query || ''}`;
+function ask(url, opts) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 12000), done = () => clearTimeout(t);
+  return fetch(url, Object.assign({ signal: c.signal, cache: 'no-store' }, opts)).then(r => { done(); return r; }, e => { done(); throw e; });
+}
+function disconnect() { if (stream) stream.close(); stream = null; live = false; clearTimeout(retryTimer); }
+function connect() {
+  disconnect(); if (!S.share || S.share.bad || !SHARE.url) return refreshStatus();
+  const es = stream = new EventSource(roomUrl('')); beat = Date.now();
+  const on = (type, fn) => es.addEventListener(type, e => { if (es !== stream) return; beat = Date.now(); fn(e); });
+  const change = many => e => {
+    let m; try { m = JSON.parse(e.data); } catch (x) { return; }
+    if (many) Object.keys(m.data || {}).forEach(k => put(raw = raw || {}, m.path + '/' + k, m.data[k]));
+    else if (m.path === '/') raw = m.data || {}; else put(raw = raw || {}, m.path, m.data);
+    if (!live) { live = true; retry = 0; }
+    merge(); refreshStatus(); flush();
+  };
+  on('put', change(false)); on('patch', change(true)); on('keep-alive', () => {});
+  on('cancel', lost); on('auth_revoked', lost); on('error', lost);
+}
+/* Finds out whether the connection dropped or the staff code stopped working, then tries again. */
+function lost() {
+  disconnect(); refreshStatus(); const me = S.share; if (!me) return;
+  retryTimer = setTimeout(connect, Math.min(30000, 1500 * Math.pow(2, retry++)));
+  ask(roomUrl('', 'shallow=true&')).then(r => {
+    if (S.share === me && (r.status === 401 || r.status === 403)) { me.bad = true; disconnect(); store.save(JSON.stringify(S)); refreshStatus(); }
+  }).catch(() => {});
+}
+function shareSoon() { clearTimeout(sendTimer); if (S.share) sendTimer = setTimeout(flush, 60); }
+async function flush() {
+  if (!S.share || !live || busy) return refreshStatus();
+  const me = S.share, ops = pending(), paths = Object.keys(ops); if (!paths.length) return refreshStatus();
+  const send = o => ask(roomUrl('', 'print=silent&'), { method: 'PATCH', body: JSON.stringify(o), keepalive: true });
+  const took = o => Object.keys(o).forEach(p => put(raw, p, copy(o[p])));
+  busy = true; refreshStatus();
+  try {
+    const r = await send(ops), skip = []; if (S.share !== me) return;
+    if (r.ok) took(ops);
+    else if (r.status >= 500 || r.status === 429) throw 0;
+    else {
+      /* One bad change refuses the whole batch, so send them singly and drop only what is refused. */
+      const c = await ask(roomUrl('', 'shallow=true&')); if (!c.ok) throw 0;
+      for (const p of paths) {
+        const one = { [p]: ops[p] }, a = await send(one); if (S.share !== me) return;
+        if (a.ok) took(one); else if (a.status >= 500 || a.status === 429) throw 0; else skip.push(p);
+      }
+    }
+    merge(skip); if (skip.length) toast('A change was left out because someone else had removed that item.');
+    busy = false; flush();
+  } catch (e) { busy = false; if (S.share === me) lost(); } finally { busy = false; }
+}
+document.addEventListener('visibilitychange', () => { if (!S.share) return; if (document.hidden) { flush(); disconnect(); } else { retry = 0; connect(); } });
+window.addEventListener('online', () => { if (S.share) { retry = 0; connect(); } });
+setInterval(() => { if (stream && Date.now() - beat > 50000) connect(); }, 10000);
+
+/* Another phone's change must not swallow a tap, close the keyboard or lose the scroll position. */
+let pressing = false, stale = false;
+document.addEventListener('pointerdown', () => pressing = true, true);
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => setTimeout(() => { pressing = false; if (stale) refresh(); }, 60), true));
+function refresh() {
+  if (V.tab !== 'orders') return;
+  if (pressing) { stale = true; return; }
+  stale = false; const app = $('#app'), t = document.createElement('main'); t.innerHTML = view();
+  const tv = app.querySelector('.tv'), next = t.querySelector('.tv');
+  if (!tv || !next) { if (app.innerHTML !== t.innerHTML) render(); return; }
+  while (app.firstChild !== tv) app.removeChild(app.firstChild);
+  while (t.firstChild !== next) app.insertBefore(t.firstChild, tv);
+  const a = tv.querySelector('.order'), b = next.querySelector('.order');
+  if (a.innerHTML !== b.innerHTML) { const y = a.scrollTop; a.innerHTML = b.innerHTML; a.scrollTop = y; }
+}
+function shareStatus() {
+  const n = Object.keys(pending()).length;
+  return S.share.bad ? 'The staff code has changed. Tap to enter the new one.' : !live ? 'Offline. ' + (n ? 'Your changes will be sent when you are back online.' : 'You may not be seeing the latest orders.')
+    : n ? 'Sending…' : `Shared orders are on · ${S.share.name}`;
+}
+/* In a table only problems are shown; the tables screen always shows the state. */
+function shareBar() {
+  if (!SHARE.url) return '';
+  if (!S.share) return V.table ? '' : '<button class="share bad" data-do="share">Orders are only on this phone. Tap to share them.</button>';
+  return V.table && live ? '' : `<button class="share ${live ? '' : 'bad'}" data-do="share">${esc(shareStatus())}</button>`;
+}
+let statusTimer;
+function refreshStatus() { clearTimeout(statusTimer); statusTimer = setTimeout(refresh, live ? 0 : 1500); }
+function joinSheet() {
+  $('#sheet').innerHTML = `<form data-form="join"><h2>Share orders</h2><p>Everyone with the staff code sees the same tables.</p>
+    <label class="fld">Your name<input id="jn" autocomplete="off" autocapitalize="words" maxlength="20" value="${esc(S.share ? S.share.name : '')}"></label>
+    <label class="fld">Staff code<input id="jc" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="40"></label><p id="je" style="color:var(--hot)"></p>
+    <button class="btn main">Join</button><button type="button" class="btn" data-do="closeSheet">Cancel</button></form>`;
+  $('#sheet').hidden = false;
+}
+async function join() {
+  const name = $('#jn').value.trim(), code = $('#jc').value.toLowerCase().replace(/[^a-z0-9]/g, ''), err = m => { if ($('#je')) { $('#je').textContent = m; $('#sheet .main').disabled = false; } };
+  if (!name || !code) return err(name ? 'Enter the staff code.' : 'Enter your name.');
+  const old = S.share, me = { code, name, dev: old ? old.dev : 'd' + uid(), base: { l: {}, n: {} } }; err('Checking…'); $('#sheet .main').disabled = true;
+  let r; try { r = await ask(`${SHARE.url}/rooms/${code}.json?shallow=true&${SHARE.query || ''}`); } catch (e) { return err('No connection. Try again.'); }
+  if (!$('#je')) return; // cancelled meanwhile
+  if (!r.ok) return err(r.status === 401 || r.status === 403 ? 'That code is not right.' : 'Something went wrong. Try again.');
+  closeSheet();
+  const start = keep => { if (!keep) { S.tables = {}; S.notes = {}; V.table = 0; } S.share = me; raw = null; save(); connect(); render(); };
+  if (!openTables().length) return start(true);
+  sheet({ title: 'Keep the orders on this phone?', text: `Table${openTables().length > 1 ? 's' : ''} ${openTables().join(', ')} on this phone can be added to the shared tables for everyone to see.`,
+    buttons: [['Add them to the shared tables', 'main', () => start(true)], ['Delete them from this phone', 'bad', () => start(false)]] });
 }
 
 /* ---------- moving tables and repeating rounds ---------- */
@@ -135,8 +327,11 @@ function addRepeat() {
   undoable('Round repeated', S.tables, n, () => { const round = currentRound(lines(n)); add.forEach(x => addLine(x.name, { drink: x.drink, note: x.note, qty: x.qty, round })); });
   render(); $('.order').scrollTop = 1e6;
 }
+let noteWas = {};
 function saveNote() {
   const v = id => $(id).value.trim(), t = { covers: v('#nc').replace(/\D/g, ''), name: v('#nn'), allergy: v('#na') };
+  /* Someone else may have changed the note while this was open: keep their version of any box not edited here. */
+  const now = S.notes[V.table] || {}; NOTE.forEach(k => { if (t[k] === (noteWas[k] || '')) t[k] = now[k] || ''; });
   if (t.covers || t.name || t.allergy) S.notes[V.table] = t; else delete S.notes[V.table];
   closeSheet(); save(); render();
 }
@@ -156,8 +351,16 @@ function addLine(name, { drink = false, note = '', qty = 1, round } = {}) {
   save(); render();
   const o = $('.order'); if (same) { o.children[l.indexOf(same)].scrollIntoView({ block: 'nearest' }); } else o.scrollTop = o.scrollHeight;
 }
+/* Clearing removes what was on screen when asked, not what somebody else adds meanwhile. */
+function wiper(tables) {
+  const was = tables.map(n => [n, lines(n).map(x => x.id), JSON.stringify(S.notes[n])]);
+  return () => was.forEach(([n, ids, note]) => {
+    S.tables[n] = lines(n).filter(x => !ids.includes(x.id)); if (!S.tables[n].length) delete S.tables[n];
+    if (JSON.stringify(S.notes[n]) === note) delete S.notes[n];
+  });
+}
 const line = id => lines(V.table).find(x => x.id === id);
-function removeLine(id) { const x = line(id); undoable(x.name + ' removed', S.tables, V.table, () => S.tables[V.table] = lines(V.table).filter(y => y.id !== id)); }
+function removeLine(id) { const x = line(id); if (x) undoable(x.name + ' removed', S.tables, V.table, () => S.tables[V.table] = lines(V.table).filter(y => y.id !== id)); }
 const act = {
   table(id) { V.table = +id; V.cat = null; V.mod = ''; },
   back() { handleBack(); },
@@ -175,27 +378,27 @@ const act = {
     else put(it.name, mod);
     return true;
   },
-  more(id) { line(id).qty++; },
-  less(id) { const x = line(id); if (x.qty > 1) x.qty--; else removeLine(id); },
-  till(id) { const x = line(id); x.done = !x.done; },
+  more(id) { const x = line(id); if (x) x.qty++; },
+  less(id) { const x = line(id); if (!x) return; if (x.qty > 1) x.qty--; else removeLine(id); },
+  till(id) { const x = line(id); if (x) x.done = !x.done; },
   allTill() { undoable('All marked as on the till', S.tables, V.table, () => lines(V.table).forEach(x => x.done = true)); },
   note(id) {
-    const x = line(id);
-    sheet({ title: x.name, field: 'Note, e.g. no garlic', value: x.note, buttons: [['Save note', 'main', v => x.note = v], ['Remove from order', 'bad', () => removeLine(id)]] });
+    const x = line(id); if (!x) return;
+    sheet({ title: x.name, field: 'Note, e.g. no garlic', value: x.note, buttons: [['Save note', 'main', v => { const y = line(id); if (y) y.note = v; }], ['Remove from order', 'bad', () => removeLine(id)]] });
   },
   clear() {
-    const n = V.table, left = unentered(lines(n));
+    const n = V.table, left = unentered(lines(n)), wipe = wiper([n]);
     sheet({ title: 'Clear everything on table ' + n + '?', text: (left ? `${left} not marked as on the till yet.` : 'Nothing is waiting to go on the till.') + (S.notes[n] ? ' The table note is cleared too.' : ''),
-      buttons: [['Clear table ' + n, 'bad', () => { undoAll('Table ' + n + ' cleared', [[S.tables, n], [S.notes, n]], () => { delete S.tables[n]; delete S.notes[n]; }); V.table = 0; }]] });
+      buttons: [['Clear table ' + n, 'bad', () => { undoAll('Table ' + n + ' cleared', [[S.tables, n], [S.notes, n]], wipe); V.table = 0; }]] });
   },
   clearTables() {
-    const open = openTables(), left = open.filter(n => unentered(lines(n)));
-    sheet({ title: 'Clear all tables?', text: `This clears the orders and notes on ${open.length} table${open.length > 1 ? 's' : ''}. ` +
+    const open = openTables(), wipe = wiper(open), left = open.filter(n => unentered(lines(n)));
+    sheet({ title: 'Clear all tables?', text: `This clears the orders and notes on ${open.length} table${open.length > 1 ? 's' : ''}${S.share ? ', on everyone\'s phone' : ''}. ` +
       (left.length ? `Not everything is marked as on the till for table${left.length > 1 ? 's' : ''} ${left.join(', ')}.` : 'Nothing is waiting to go on the till.'),
-      buttons: [['Clear all tables', 'bad', () => undoAll('All tables cleared', [[S, 'tables'], [S, 'notes']], () => { S.tables = {}; S.notes = {}; })]] });
+      buttons: [['Clear all tables', 'bad', () => undoAll('All tables cleared', [[S, 'tables'], [S, 'notes']], wipe)]] });
   },
   tnote() {
-    const t = S.notes[V.table] || {}, f = (id, label, v, more) => `<label class="fld">${label}<input id="${id}" autocomplete="off" value="${esc(v || '')}" ${more}></label>`;
+    const t = noteWas = Object.assign({}, S.notes[V.table]), f = (id, label, v, more) => `<label class="fld">${label}<input id="${id}" autocomplete="off" value="${esc(v || '')}" ${more}></label>`;
     $('#sheet').innerHTML = `<form data-form="tnote"><h2>Table ${V.table} note</h2>${f('nc', 'Covers', t.covers, 'inputmode="numeric" maxlength="3"')}
       ${f('nn', 'Name or note', t.name, 'autocapitalize="sentences"')}${f('na', 'Allergies', t.allergy, 'autocapitalize="sentences"')}
       <button class="btn main">Save note</button><button type="button" class="btn" data-do="closeSheet">Cancel</button></form>`;
@@ -219,6 +422,12 @@ const act = {
     drawRepeat(); return true;
   },
   rtoggle(i) { R[i].on = !R[i].on; drawRepeat(); return true; },
+  share() {
+    if (!S.share || S.share.bad) joinSheet();
+    else sheet({ title: 'Shared orders', text: shareStatus() + (Object.keys(pending()).length ? ' Leaving now loses changes that have not been sent.' : ''), buttons: [['OK', 'main', () => {}],
+      ['Leave shared orders', 'bad', () => { disconnect(); S.share = null; S.tables = {}; S.notes = {}; V.table = 0; }]] });
+    return true;
+  },
   closeSheet() { closeSheet(); return true; },
   sheetBtn(i) { runSheet(i); return true; },
   undo() { $('#toast').hidden = true; if (undoFn) undoFn(); undoFn = null; }
@@ -234,6 +443,7 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => {
   e.preventDefault();
   if (e.target.dataset.form === 'sheet') return runSheet(0);
+  if (e.target.dataset.form === 'join') return join();
   if (e.target.dataset.form === 'tnote') return saveNote();
   if (e.target.dataset.form === 'repeat') return addRepeat();
   if (e.target.dataset.form === 'none') return;
@@ -248,7 +458,7 @@ function handleBack() {
   else return false;
   render(); return true;
 }
-render();
+render(); connect();
 
 /* ---------- updates ---------- */
 let newMenu = null, newApp = false;

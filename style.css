@@ -129,6 +129,9 @@ textarea{font:inherit;color:inherit;width:100%;min-height:150px;padding:12px;bor
 .rep[aria-pressed=true] i{background:var(--main);border-color:var(--main);color:var(--on)}.rep small{display:block;color:var(--hot)}
 @media(max-width:579px) and (max-height:520px){.tools,.banner{display:none}}
 .drive{display:block;width:100%;margin-bottom:8px;font-size:14px;color:var(--mute);border:1px solid var(--line);border-radius:8px}.drive.bad{color:var(--hot);border-color:var(--hot)}
+.share{flex:none;display:block;width:100%;min-height:36px;padding:6px 16px;text-align:left;font-size:14px;color:var(--mute);border-bottom:1px solid var(--line)}
+.share.bad{color:var(--hot);background:var(--card)}
+.line small.by{color:var(--mute);text-decoration:none;font-size:13px}
 /* iPhone home screen app: keep clear of the notch and the home bar */
 html{height:100%;overflow:hidden}
 body{position:fixed;top:0;left:0;right:0;height:var(--h,100%);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);overscroll-behavior:none}
