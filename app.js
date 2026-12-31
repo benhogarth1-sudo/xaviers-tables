@@ -6,14 +6,19 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 /* Items are written as "colour:name,name|colour:name"; colours follow the buttons on the till.
    A name with "?" after it opens a box to type the details.
-   mods: "press first" buttons (one shot). sizes: asked for every time. */
+   mods: "press first" buttons (one shot). sizes: asked for every time.
+   pints: beers in this section ask Pint or Half. */
 function cat(name, spec, extra) {
   const items = [];
   (spec || '').split('|').filter(Boolean).forEach(g => g.slice(2).split(',').forEach(n =>
     items.push(Object.assign({ id: uid(), name: n.replace('?', ''), c: g[0] }, n.endsWith('?') ? { ask: true } : {}))));
   return Object.assign({ id: uid(), name, items }, extra);
 }
-const buildMenu = m => m.menu.map(c => cat(c.name, c.items, Object.assign({}, c.mods && { mods: c.mods }, c.sizes && { sizes: c.sizes })));
+const buildMenu = m => m.menu.map(c => cat(c.name, c.items, Object.assign({}, c.mods && { mods: c.mods }, c.sizes && { sizes: c.sizes }, c.pints && { pints: true })));
+/* Beers are the green items, plus any added by hand (they have no colour). */
+const isPint = (c, it) => !!c.pints && (it.c === 'g' || !it.c) && !it.ask && !/bottle|crisps/i.test(it.name);
+/* 1.7 replaced the "press first for half" button on the beers: bring saved menus up to date. */
+function fixMenu(menu) { menu.forEach(c => { if (c.mods && c.mods.includes('Half') && !/soft/i.test(c.name)) { delete c.mods; c.pints = true; } }); }
 function save() { if (S.share) normalise(); if (!store.save(JSON.stringify(S))) toast('Could not save. Check phone storage.'); driveSoon(); shareSoon(); }
 
 const lines = n => S.tables[n] || [];
@@ -27,7 +32,8 @@ let testing = null, S = null;
 try { S = JSON.parse(localStorage.getItem('tables')); } catch (e) { /* unreadable: start empty */ }
 if (!S || typeof S.tables !== 'object') S = { tables: {}, notes: {}, menu: null };
 if (!S.menu || !(S.menuV >= MENU.version)) { S.menu = buildMenu(MENU); S.menuV = MENU.version; }
-let V = { tab: 'orders', table: +sessionStorage.getItem('table') || 0, cat: null, mod: '' };
+fixMenu(S.menu);
+let V = { tab: 'orders', table: +sessionStorage.getItem('table') || 0, cat: null, mod: '', q: '' };
 const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 function view() {
   sessionStorage.setItem('table', V.table);
@@ -59,6 +65,34 @@ function tablesView() {
   }
   return h + '</div>';
 }
+function itemsHtml() {
+  const c = curCat(); if (V.q) return found();
+  return c && c.items.length ? c.items.map(i => `<button data-do="add" data-id="${i.id}" class="k-${i.c || ''}">${esc(i.name)}</button>`).join('') : '<p>No items here yet. Add some in Edit menu.</p>';
+}
+/* Every way an item can be ordered, as [button label, size]. */
+const PLAIN = { Double: 'Single', Large: 'Regular', Half: 'Full' };
+function choices(c, it) {
+  if (it.ask) return [];
+  if (isPint(c, it)) return [['Pint', ''], ['Half', 'Half']];
+  if (c.sizes) return c.sizes.map(z => [z, z]);
+  return c.mods ? [[PLAIN[c.mods[0]] || 'Plain', '']].concat(c.mods.map(m => [m, m])) : [];
+}
+const plainText = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').replace(/[^a-z0-9%]+/g, ' ').trim();
+/* All typed words must appear; names starting with them come first. */
+function found() {
+  const q = plainText(V.q), words = q.split(' '), seen = {}, hits = [];
+  S.menu.forEach(c => c.items.forEach(it => {
+    const n = plainText(it.name), ch = choices(c, it), k = n + JSON.stringify(ch) + !!it.ask;
+    if (!q || seen[k] || !words.every(w => n.includes(w))) return; seen[k] = true;
+    hits.push([n.startsWith(q) ? 0 : words.every(w => (' ' + n).includes(' ' + w)) ? 1 : 2, c, it, ch]);
+  }));
+  const add = `<button data-do="findCustom" class="hit">Add “${esc(V.q.trim())}” as a custom item</button>`;
+  return hits.map((h, i) => h.concat(i)).sort((a, b) => a[0] - b[0] || a[4] - b[4]).slice(0, 30).map(([, c, it, ch]) => {
+    const id = z => esc(`${c.id}|${it.id}|${z}`), name = `${esc(it.name)}<small>${esc(c.name)}</small>`;
+    return ch.length ? `<div class="hit k-${it.c || ''}${ch.length > 2 ? ' many' : ''}"><span>${name}</span><div>${ch.map(([l, z]) => `<button data-do="hit" data-id="${id(z)}" aria-label="${esc(it.name + ' ' + l)}">${esc(l)}</button>`).join('')}</div></div>`
+      : `<button class="hit k-${it.c || ''}" data-do="hit" data-id="${id('')}" aria-label="${esc(it.name)}"><span>${name}</span></button>`;
+  }).join('') + (V.q.trim() ? add : '');
+}
 function tableView() {
   const n = V.table, l = lines(n), c = curCat();
   return `<header style="padding-left:4px"><button class="icon" data-do="back" aria-label="Back">←</button><h1>Table ${n}</h1>
@@ -66,16 +100,16 @@ function tableView() {
     <button class="btn bad" data-do="clear" ${inUse(n) ? '' : 'disabled'}>Clear all</button></header>
   <div class="tools"><button class="btn" data-do="tnote">${S.notes[n] ? 'Edit note' : 'Table note'}</button><button class="btn" data-do="move" ${inUse(n) ? '' : 'disabled'}>Move table</button><button class="btn" data-do="repeat" ${l.length ? '' : 'disabled'}>Repeat round</button></div>${shareBar()}
   ${S.notes[n] ? `<button class="banner" data-do="tnote">${S.notes[n].allergy ? `<strong>Allergy: ${esc(S.notes[n].allergy)}</strong>` : ''}${about(n) ? `<span>${esc(about(n))}</span>` : ''}</button>` : ''}
-  <div class="tv"><div class="order" data-keep="order${n}">${l.length ? l.map(x => `<div class="line ${x.done ? 'done' : ''}">
+  <div class="tv ${V.q ? 'finding' : ''}"><div class="order" data-keep="order${n}">${l.length ? l.map(x => `<div class="line ${x.done ? 'done' : ''}">
     <button class="icon" data-do="less" data-id="${x.id}" aria-label="One less ${esc(x.name)}">−</button><span class="q">${x.qty}</span>
     <button class="icon" data-do="more" data-id="${x.id}" aria-label="One more ${esc(x.name)}">+</button>
     <button class="name" data-do="note" data-id="${x.id}">${esc(x.name)}${x.note ? `<small>${esc(x.note)}</small>` : ''}${S.share && x.by && x.by !== S.share.name ? `<small class="by">${esc(x.by)}</small>` : ''}</button>
     <button class="tick" data-do="till" data-id="${x.id}" aria-pressed="${!!x.done}">Till <i>${x.done ? '✓' : ''}</i></button></div>`).join('')
     : '<p>Nothing ordered yet. Tap items below to add them. Tap an item in the order to give it a note.</p>'}</div>
   <div class="chips" data-keep="chips">${S.menu.map(m => `<button data-do="cat" data-id="${m.id}" aria-pressed="${m === c}">${esc(m.name)}</button>`).join('')}</div>
-  ${c && c.mods ? `<div class="mods">${c.mods.map(m => `<button data-do="mod" data-id="${esc(m)}" aria-pressed="${V.mod === m}">${esc(V.mod === m ? m + ': now tap the drink' : 'Press first for ' + m.toLowerCase())}</button>`).join('')}</div>` : ''}
-  <div class="items" data-keep="items${c ? c.id : ''}">${c && c.items.length ? c.items.map(i => `<button data-do="add" data-id="${i.id}" class="k-${i.c || ''}">${esc(i.name)}</button>`).join('')
-    : '<p>No items here yet. Add some in Edit menu.</p>'}</div>
+  <form class="mods" data-form="none"><input id="find" type="text" inputmode="search" enterkeyhint="done" placeholder="Search the menu" aria-label="Search the menu" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${esc(V.q)}"><button type="button" class="icon" id="unfind" data-do="unfind" aria-label="Clear search" ${V.q ? '' : 'hidden'}>✕</button>
+    ${c && c.mods ? c.mods.map(m => `<button type="button" class="mod" data-do="mod" data-id="${esc(m)}" aria-pressed="${V.mod === m}">${esc(V.mod === m ? 'Now tap drink' : m + ' first')}</button>`).join('') : ''}</form>
+  <div class="items" data-keep="items${V.q ? 'find' : c ? c.id : ''}">${itemsHtml()}</div>
   <form class="custom" data-form="custom"><input id="custom" data-keep="custom${n}" placeholder="Type a custom item" aria-label="Type a custom item" autocomplete="off" autocapitalize="sentences"><button class="btn main">Add</button></form></div>`;
 }
 /* ---------- sheet and toast ---------- */
@@ -360,24 +394,40 @@ function wiper(tables) {
   });
 }
 const line = id => lines(V.table).find(x => x.id === id);
+function addItem(c, it, mod) {
+  const drink = !/tapa|food|dessert|snack/i.test(c.name) && !/tapas|food|platter|crisps|cup$|syrup|top up/i.test(it.name);
+  const put = (name, size) => addLine(name + (size ? ` (${size.toLowerCase()})` : ''), { drink });
+  if (it.name === 'Gin & tonic' && it.ask) {
+    const go = size => v => put(v ? 'G&T: ' + v : it.name, size);
+    sheet({ title: 'Gin & tonic', field: 'Which gin?', buttons: [['Add single', 'main', go('')], ['Add double', 'main', go('double')]] });
+  } else if (it.ask) sheet({ title: it.name, field: 'Type the details', buttons: [['Add', 'main', v => put(it.name + (v ? ': ' + v : ''), mod)]] });
+  else put(it.name, mod);
+}
+/* Typing only redraws the results, so the keyboard stays open. */
+function showFound() { $('.items').innerHTML = itemsHtml(); $('.items').scrollTop = 0; $('#unfind').hidden = !V.q; }
+document.addEventListener('input', e => { if (e.target.id === 'find') { V.q = e.target.value; showFound(); } });
+document.addEventListener('focusin', e => { if (e.target.id === 'find') $('.tv').classList.add('finding'); });
+document.addEventListener('focusout', e => { if (e.target.id === 'find') setTimeout(() => { const f = $('#find'); if (f && !V.q && document.activeElement !== f) $('.tv').classList.remove('finding'); }, 300); });
 function removeLine(id) { const x = line(id); if (x) undoable(x.name + ' removed', S.tables, V.table, () => S.tables[V.table] = lines(V.table).filter(y => y.id !== id)); }
 const act = {
-  table(id) { V.table = +id; V.cat = null; V.mod = ''; },
+  table(id) { V.table = +id; V.cat = null; V.mod = ''; V.q = ''; },
   back() { handleBack(); },
-  cat(id) { V.cat = id; V.mod = ''; },
+  cat(id) { V.cat = id; V.mod = ''; V.q = ''; },
   mod(m) { V.mod = V.mod === m ? '' : m; },
   add(id) {
     const c = curCat(), it = c.items.find(i => i.id === id), mod = V.mod; V.mod = '';
-    const drink = !/tapa|food|dessert|snack/i.test(c.name) && !/tapas|food|platter|crisps|cup$|syrup|top up/i.test(it.name);
-    const put = (name, size) => addLine(name + (size ? ` (${size.toLowerCase()})` : ''), { drink });
-    if (it.name === 'Gin & tonic' && it.ask) {
-      const go = size => v => put(v ? 'G&T: ' + v : it.name, size);
-      sheet({ title: 'Gin & tonic', field: 'Which gin?', buttons: [['Add single', 'main', go('')], ['Add double', 'main', go('double')]] });
-    } else if (it.ask) sheet({ title: it.name, field: 'Type the details', buttons: [['Add', 'main', v => put(it.name + (v ? ': ' + v : ''), mod)]] });
-    else if (c.sizes) sheet({ title: it.name, buttons: c.sizes.map(z => [z, 'main', () => put(it.name, z)]) });
-    else put(it.name, mod);
+    if (isPint(c, it)) sheet({ title: it.name, buttons: [['Pint', 'main', () => addItem(c, it, '')], ['Half', 'main', () => addItem(c, it, 'Half')]] });
+    else if (c.sizes && !it.ask) sheet({ title: it.name, buttons: c.sizes.map(z => [z, 'main', () => addItem(c, it, z)]) });
+    else addItem(c, it, mod);
     return true;
   },
+  /* A search result goes straight on the order. */
+  hit(id) {
+    const [cid, iid, size] = id.split('|'), c = S.menu.find(x => x.id === cid), it = c && c.items.find(i => i.id === iid);
+    V.q = ''; V.mod = ''; if (!it) return; if (it.ask) render(); addItem(c, it, size); return true;
+  },
+  findCustom() { const v = V.q.trim(); V.q = ''; addLine(v); return true; },
+  unfind() { V.q = ''; showFound(); $('#find').value = ''; $('#find').focus(); return true; },
   more(id) { const x = line(id); if (x) x.qty++; },
   less(id) { const x = line(id); if (!x) return; if (x.qty > 1) x.qty--; else removeLine(id); },
   till(id) { const x = line(id); if (x) x.done = !x.done; },
@@ -436,7 +486,7 @@ document.addEventListener('click', e => {
   if (e.target.id === 'sheet') return closeSheet();
   const b = e.target.closest('[data-do]'); if (!b) return;
   /* An undo restores a snapshot, so drop it once anything else is changed. */
-  if (!['undo', 'tab', 'table', 'back', 'cat', 'week', 'person'].includes(b.dataset.do)) { $('#toast').hidden = true; undoFn = null; }
+  if (!['undo', 'tab', 'table', 'back', 'cat', 'unfind', 'week', 'person'].includes(b.dataset.do)) { $('#toast').hidden = true; undoFn = null; }
   if (act[b.dataset.do](b.dataset.id)) return;
   save(); render();
 });
@@ -463,7 +513,7 @@ render(); connect();
 /* ---------- updates ---------- */
 let newMenu = null, newApp = false;
 function useMenu() {
-  if (!newMenu || !$('#sheet').hidden || (document.activeElement && document.activeElement.tagName === 'INPUT')) return;
+  if (!newMenu || !$('#sheet').hidden || (document.activeElement && document.activeElement.tagName === 'INPUT') || V.q) return;
   S.menu = buildMenu(newMenu); S.menuV = newMenu.version; newMenu = null; V.cat = null; V.mod = '';
   save(); render(); toast('Menu updated.');
 }
