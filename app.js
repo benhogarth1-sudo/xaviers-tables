@@ -19,7 +19,7 @@ const buildMenu = m => m.menu.map(c => cat(c.name, c.items, Object.assign({}, c.
 const isPint = (c, it) => !!c.pints && (it.c === 'g' || !it.c) && !it.ask && !/bottle|crisps/i.test(it.name);
 /* 1.7 replaced the "press first for half" button on the beers: bring saved menus up to date. */
 function fixMenu(menu) { menu.forEach(c => { if (c.mods && c.mods.includes('Half') && !/soft/i.test(c.name)) { delete c.mods; c.pints = true; } }); }
-function save() { if (S.share) normalise(); if (!store.save(JSON.stringify(S))) toast('Could not save. Check phone storage.'); driveSoon(); shareSoon(); }
+function save() { if (S.share) normalise(); if (!store.save(JSON.stringify(S))) toast('Could not save. Check phone storage.'); driveSoon(); shareSoon(); tillNews(); }
 const pad = n => String(n).padStart(2, '0');
 const key = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 const plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
@@ -53,7 +53,7 @@ function roomNews() {
   const u = raw && raw.n && raw.n.link && raw.n.link.name;
   if (u && u !== S.link && /^https:\/\/script\.google\.com\/[^\s"'<>]+\/exec$/.test(u)) { S.link = u; store.save(JSON.stringify(S)); showNav(); }
 }
-const driveSoon = () => {};
+const driveSoon = () => {}, tillNews = () => {};
 let testing = null, S = null;
 try { S = JSON.parse(localStorage.getItem('tables')); } catch (e) { /* unreadable: start empty */ }
 if (!S || typeof S.tables !== 'object') S = { tables: {}, notes: {}, menu: null };
@@ -257,7 +257,7 @@ const pending = () => S.share ? diff(S.share.base, flat()) : {};
 function merge(skip = []) {
   const ops = pending(), before = JSON.stringify([S.tables, S.notes]); skip.forEach(p => delete ops[p]);
   S.share.base = clean(raw); unflat(patch(copy(S.share.base), ops));
-  if (JSON.stringify([S.tables, S.notes]) !== before || skip.length) { store.save(JSON.stringify(S)); refresh(); }
+  if (JSON.stringify([S.tables, S.notes]) !== before || skip.length) { store.save(JSON.stringify(S)); refresh(); tillNews(); }
 }
 
 const roomUrl = (path, query) => `${SHARE.url}/rooms/${S.share.code}${path}.json?${query || ''}${SHARE.query || ''}`;
@@ -401,12 +401,12 @@ function bkLoad(k) {
   });
 }
 /* Redraws only when Bookings is on screen, and not under someone's finger. */
-function bkShow() { if (V.tab === 'bookings') { if (pressing) setTimeout(bkShow, 200); else { render(); if (V.bk && V.bk.unseen) bkScroll(); } } }
+function bkShow() { if (V.tab === 'bookings') { if (pressing) setTimeout(bkShow, 30); else { render(); if (V.bk && V.bk.unseen) bkScroll(); } } }
 const bkDay = () => V.bk || (V.bk = { day: key(biz()), mode: 'day' });
 const bkMon = d => key(monday(d));
 function bkFresh() { if (V.tab !== 'bookings') return; const k = bkMon(fromKey(bkDay().day)), w = bkWeek(k); if (!w || Date.now() - w.at > 20000) bkLoad(k); }
 setInterval(() => { if (!document.hidden) bkFresh(); }, 60000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) bkFresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { bkTick(); bkFresh(); } });
 
 function bookingsView() {
   if (!bkLink()) return `<header><h1>Bookings</h1></header><p style="padding:0 16px">${bkNone}</p>`;
@@ -425,13 +425,20 @@ function bkSum(list) {
   return real.length ? `${real.length} booking${real.length > 1 ? 's' : ''} · ${c} covers${here ? ` · ${here} here` : ''}` : 'No bookings';
 }
 const bkId = (day, b, tables) => esc([day, tables[b.t].name, b.s].join('|'));
+/* The line across today's bookings at the current time, while the sheet's hours last. Rows are 38px under a 40px heading. */
+function bkNow(day) {
+  const n = new Date(), s = (n.getHours() + n.getMinutes() / 60 - 10) * 2;
+  return day === key(n) && s >= 0 && s <= SLOTS ? `top:${Math.round(40 + s * 38) - 1}px` : 'display:none';
+}
+const bkTick = () => { const l = $('.bknow'); if (l) l.style.cssText = bkNow(V.bk.day); };
+setInterval(bkTick, 15000);
 function bkDayHtml(w, d) {
   const i = dayIdx(d), day = w.days[i], T = day.tables, CW = BKW, RH = 38, HH = 40, busy = {};
   day.list.forEach(b => { for (let s = b.s; s < b.s + b.n; s++) busy[b.t + ',' + s] = 1; });
   let h = `<p class="bksum">${bkSum(day.list)}</p><div class="bkgrid" data-keep="bk${key(d)}"><div style="width:${56 + T.length * CW}px;height:${HH + SLOTS * RH}px">
     <div class="bkhead"><i></i>${T.map(t => `<b>${esc(t.name)}<small>${t.seats ? 'seats ' + t.seats : ''}</small></b>`).join('')}</div>`;
   for (let s = 0; s < SLOTS; s++) h += `<div class="bkrow"><i>${slot(s)}</i>${T.map((t, c) => busy[c + ',' + s] || !w.change ? '<span></span>' : `<button data-do="bkFree" data-id="${esc(t.name)}|${s}" aria-label="Book table ${esc(t.name)} at ${slot(s)}"></button>`).join('')}</div>`;
-  return h + day.list.map(b => `<button class="bk ${bkTone(b.x)}" data-do="bkOpen" data-id="${bkId(key(d), b, T)}" style="left:${56 + b.t * CW + 2}px;top:${HH + b.s * RH + 1}px;width:${CW - 4}px;height:${b.n * RH - 3}px">${esc(b.x)}</button>`).join('') + '</div></div>';
+  return h + day.list.map(b => `<button class="bk ${bkTone(b.x)}" data-do="bkOpen" data-id="${bkId(key(d), b, T)}" style="left:${56 + b.t * CW + 2}px;top:${HH + b.s * RH + 1}px;width:${CW - 4}px;height:${b.n * RH - 3}px">${esc(b.x)}</button>`).join('') + `<div class="bknow" aria-hidden="true" style="${bkNow(key(d))}"></div></div></div>`;
 }
 function bkWeekHtml(w, k) {
   return `<div class="scroll bkweek" data-keep="bkw${k}">${w.days.map((day, i) => {
